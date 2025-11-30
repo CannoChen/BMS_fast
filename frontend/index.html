@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BMS 实时监控</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ctext y='14' font-size='14'%3EB%3C/text%3E%3C/svg%3E">
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+  <style>
+    :root { --bg: #0f172a; --card: #111827; --text: #e5e7eb; --muted: #9ca3af; --accent: #22c55e; --danger: #ef4444; --warn: #f59e0b; }
+    body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system; background: linear-gradient(180deg, #0f172a 0%, #111827 100%); color: var(--text); }
+    .container { max-width: 1200px; margin: 0 auto; padding: 24px; }
+    .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+    .title { font-size: 20px; font-weight: 600; letter-spacing: 0.2px; }
+    .status { display: flex; align-items: center; gap: 12px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); }
+    .dot.ok { background: var(--accent); }
+    .toolbar { display: flex; gap: 8px; margin-bottom: 16px; }
+    input { background: #0b1220; border: 1px solid #1f2937; color: var(--text); padding: 8px 10px; border-radius: 8px; outline: none; }
+    button { background: #1f2937; color: var(--text); border: 1px solid #334155; padding: 8px 12px; border-radius: 8px; cursor: pointer; }
+    button.primary { background: #16a34a; border-color: #16a34a; }
+    .grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 16px; }
+    .card { background: var(--card); border: 1px solid #1f2937; border-radius: 12px; padding: 12px; }
+    .stat { display: flex; align-items: baseline; justify-content: space-between; }
+    .stat .value { font-size: 28px; font-weight: 600; }
+    .stat .label { color: var(--muted); font-size: 12px; }
+    .delta.up { color: var(--accent); }
+    .delta.down { color: var(--danger); }
+    .chart { height: 260px; }
+    .badge { background: #0b1220; border: 1px solid #1f2937; padding: 6px 10px; border-radius: 999px; font-size: 12px; }
+    .alerts li { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px dashed #1f2937; }
+    .alerts .warn { color: var(--warn); }
+    .alerts .danger { color: var(--danger); }
+    .footer { text-align: center; color: var(--muted); font-size: 12px; margin-top: 12px; }
+    .calendar { display: grid; grid-template-columns: repeat(12, 1fr); gap: 8px; }
+    .cell { display: flex; align-items: center; justify-content: center; height: 28px; border-radius: 6px; font-size: 12px; background: #0b1220; border: 1px solid #1f2937; color: var(--text); cursor: pointer; }
+    .cell.ok { background: rgba(34,197,94,0.15); border-color: #16a34a; }
+    .cell.warn { background: rgba(245,158,11,0.15); border-color: #f59e0b; }
+    .cell.bad { background: rgba(239,68,68,0.15); border-color: #ef4444; }
+    .modal { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center; }
+    .modal-content { background: var(--card); border: 1px solid #1f2937; border-radius: 12px; width: 360px; padding: 16px; color: var(--text); }
+    .modal-row { display: flex; justify-content: space-between; margin: 8px 0; }
+  </style>
+  </head>
+  <body>
+    <div id="app" class="container">
+      <div class="header">
+        <div class="title">BMS 实时监控</div>
+        <div class="status">
+          <span class="badge">模拟模式</span>
+          <div :class="['dot', connected ? 'ok' : '']"></div>
+          <div class="label">{{ connected ? '已连接' : '未连接' }}</div>
+        </div>
+      </div>
+      <div class="toolbar">
+        <input v-model="deviceId" placeholder="设备ID" />
+        <button class="primary" @click="startDevice">开始采集</button>
+        <button @click="stopDevice">停止采集</button>
+        <div class="badge">最后更新 {{ lastTs || '-' }}</div>
+      </div>
+      <div class="grid">
+        <div class="card" style="grid-column: span 3;">
+          <div class="stat">
+            <div>
+              <div class="label">电压(V)</div>
+              <div class="value">{{ latest.voltage?.toFixed(3) || '-' }}</div>
+            </div>
+            <div :class="['delta', deltas.voltage>=0?'up':'down']">{{ formatDelta(deltas.voltage) }}</div>
+          </div>
+        </div>
+        <div class="card" style="grid-column: span 3;">
+          <div class="stat">
+            <div>
+              <div class="label">电流(A)</div>
+              <div class="value">{{ latest.current?.toFixed(3) || '-' }}</div>
+            </div>
+            <div :class="['delta', deltas.current>=0?'up':'down']">{{ formatDelta(deltas.current) }}</div>
+          </div>
+        </div>
+        <div class="card" style="grid-column: span 3;">
+          <div class="stat">
+            <div>
+              <div class="label">温度(°C)</div>
+              <div class="value">{{ latest.temperature?.toFixed(2) || '-' }}</div>
+            </div>
+            <div :class="['delta', deltas.temperature>=0?'up':'down']">{{ formatDelta(deltas.temperature) }}</div>
+          </div>
+        </div>
+        <div class="card" style="grid-column: span 3;">
+          <div class="stat">
+            <div>
+              <div class="label">内阻(Ω)</div>
+              <div class="value">{{ latest.internal_resistance?.toFixed(5) || '-' }}</div>
+            </div>
+            <div :class="['delta', deltas.internal_resistance>=0?'up':'down']">{{ formatDelta(deltas.internal_resistance) }}</div>
+          </div>
+        </div>
+        <div class="card chart" id="chart-voltage" style="grid-column: span 6;"></div>
+        <div class="card chart" id="chart-current" style="grid-column: span 6;"></div>
+        <div class="card chart" id="chart-temperature" style="grid-column: span 6;"></div>
+        <div class="card chart" id="chart-ir" style="grid-column: span 6;"></div>
+        <div class="card" style="grid-column: span 12;">
+          <div class="stat" style="margin-bottom:8px;">
+            <div class="label">告警</div>
+            <div class="badge">阈值: V>{{ thresholds.voltage_high }} T>{{ thresholds.temperature_high }} R>{{ thresholds.ir_high }}</div>
+          </div>
+          <ul class="alerts">
+            <li v-for="a in alerts" :key="a.ts">
+              <span>{{ a.ts }} · {{ a.type }}</span>
+              <span :class="a.level">{{ a.value }}</span>
+            </li>
+          </ul>
+        </div>
+        <div class="card" style="grid-column: span 12;">
+          <div class="stat" style="margin-bottom:8px;">
+            <div class="label">电池健康视图</div>
+            <div class="badge">红=故障 黄=待维护 绿=健康</div>
+          </div>
+          <div class="calendar">
+            <div v-for="b in batteries" :key="b.id" :class="['cell', b.status]" @click="openBattery(b)">{{ b.id }}</div>
+          </div>
+        </div>
+      </div>
+      <div class="footer">BMS Dashboard</div>
+      <div v-if="detail.show" class="modal" @click.self="detail.show=false">
+        <div class="modal-content">
+          <div class="stat" style="margin-bottom:8px;">
+            <div class="label">电池 {{ detail.info.battery_id }} 状态</div>
+            <div class="badge" :class="detail.info.status">{{ detail.info.status }}</div>
+          </div>
+          <div class="modal-row"><div class="label">当前SoC</div><div class="value">{{ detail.info.soc }}%</div></div>
+          <div class="modal-row"><div class="label">当前电池电阻</div><div class="value">{{ detail.info.internal_resistance }} Ω</div></div>
+          <div class="modal-row"><div class="label">预计剩余循环次数</div><div class="value">{{ detail.info.cycles_left }}</div></div>
+          <div style="text-align:right; margin-top:12px;"><button @click="detail.show=false">关闭</button></div>
+        </div>
+      </div>
+    </div>
+    <script>
+      const { createApp } = Vue;
+      createApp({
+        data() {
+          return {
+            connected: false,
+            deviceId: 'DEV001',
+            charts: {},
+            seriesData: { voltage: [], current: [], temperature: [], internal_resistance: [], timestamps: [] },
+            latest: {},
+            deltas: { voltage: 0, current: 0, temperature: 0, internal_resistance: 0 },
+            lastTs: '',
+            thresholds: { voltage_high: 14.5, temperature_high: 45, ir_high: 0.02 },
+            alerts: [],
+            batteries: [],
+            detail: { show: false, info: {} }
+          }
+        },
+        mounted() {
+          this.initCharts();
+          this.connectWS();
+          this.startDevice();
+          this.seedBatteries();
+        },
+        methods: {
+          formatDelta(d) { if (d === undefined || d === null) return ''; const s = d>=0?'+':''; return s + Number(d).toFixed(3); },
+          initCharts() {
+            const baseOption = (title) => ({ title: { text: title, textStyle: { color: '#e5e7eb' } }, tooltip: { trigger: 'axis' }, xAxis: { type: 'category', data: [], axisLabel: { color: '#9ca3af' }, axisLine: { lineStyle: { color: '#374151' } } }, yAxis: { type: 'value', axisLabel: { color: '#9ca3af' }, axisLine: { lineStyle: { color: '#374151' } }, splitLine: { lineStyle: { color: '#1f2937' } } }, series: [{ type: 'line', data: [], smooth: true, lineStyle: { width: 2 } }] });
+            this.charts.voltage = echarts.init(document.getElementById('chart-voltage'));
+            this.charts.current = echarts.init(document.getElementById('chart-current'));
+            this.charts.temperature = echarts.init(document.getElementById('chart-temperature'));
+            this.charts.ir = echarts.init(document.getElementById('chart-ir'));
+            this.charts.voltage.setOption(baseOption('电压(V)'));
+            this.charts.current.setOption(baseOption('电流(A)'));
+            this.charts.temperature.setOption(baseOption('温度(°C)'));
+            this.charts.ir.setOption(baseOption('内阻(Ω)'));
+          },
+          startDevice() { fetch(`/devices/${this.deviceId}/start`, { method: 'POST' }); },
+          stopDevice() { fetch(`/devices/${this.deviceId}`, { method: 'DELETE' }); },
+          connectWS() {
+            const openWS = () => {
+              const ws = new WebSocket(`ws://${location.host}/ws/live`);
+              ws.onopen = () => { this.connected = true; };
+              ws.onerror = () => { this.connected = false; };
+              ws.onclose = () => { this.connected = false; setTimeout(openWS, 2000); };
+              ws.onmessage = (evt) => {
+                const payload = JSON.parse(evt.data);
+                const dev = payload.devices[this.deviceId];
+                const ts = new Date().toLocaleTimeString();
+                if (!dev) return;
+                const prev = { ...this.latest };
+                this.latest = dev;
+                this.deltas.voltage = (dev.voltage ?? 0) - (prev.voltage ?? dev.voltage ?? 0);
+                this.deltas.current = (dev.current ?? 0) - (prev.current ?? dev.current ?? 0);
+                this.deltas.temperature = (dev.temperature ?? 0) - (prev.temperature ?? dev.temperature ?? 0);
+                this.deltas.internal_resistance = (dev.internal_resistance ?? 0) - (prev.internal_resistance ?? dev.internal_resistance ?? 0);
+                this.lastTs = ts;
+                this.seriesData.timestamps.push(ts);
+                this.seriesData.voltage.push(dev.voltage);
+                this.seriesData.current.push(dev.current);
+                this.seriesData.temperature.push(dev.temperature);
+                this.seriesData.internal_resistance.push(dev.internal_resistance);
+                const maxPoints = 60;
+                const trim = (arr) => { if (arr.length > maxPoints) arr.splice(0, arr.length - maxPoints); };
+                trim(this.seriesData.timestamps);
+                trim(this.seriesData.voltage);
+                trim(this.seriesData.current);
+                trim(this.seriesData.temperature);
+                trim(this.seriesData.internal_resistance);
+                this.charts.voltage.setOption({ xAxis: { data: this.seriesData.timestamps }, series: [{ data: this.seriesData.voltage }] });
+                this.charts.current.setOption({ xAxis: { data: this.seriesData.timestamps }, series: [{ data: this.seriesData.current }] });
+                this.charts.temperature.setOption({ xAxis: { data: this.seriesData.timestamps }, series: [{ data: this.seriesData.temperature }] });
+                this.charts.ir.setOption({ xAxis: { data: this.seriesData.timestamps }, series: [{ data: this.seriesData.internal_resistance }] });
+                const alerts = [];
+                if (dev.voltage > this.thresholds.voltage_high) alerts.push({ ts, type: '电压过高', value: dev.voltage.toFixed(3), level: 'warn' });
+                if (dev.temperature > this.thresholds.temperature_high) alerts.push({ ts, type: '温度过高', value: dev.temperature.toFixed(2), level: 'danger' });
+                if (dev.internal_resistance > this.thresholds.ir_high) alerts.push({ ts, type: '内阻偏高', value: dev.internal_resistance.toFixed(5), level: 'warn' });
+                this.alerts = [...alerts, ...this.alerts].slice(0, 10);
+                this.updateBatteryHealth(dev);
+              };
+            };
+            openWS();
+          },
+          seedBatteries() {
+            const arr = [];
+            for (let i = 1; i <= 60; i++) arr.push({ id: i, status: 'ok' });
+            for (let i = 0; i < 5; i++) arr[i].status = 'warn';
+            for (let i = 0; i < 2; i++) arr[5 + i].status = 'bad';
+            this.batteries = arr;
+          },
+          updateBatteryHealth(dev) {
+            const badN = dev.temperature > this.thresholds.temperature_high ? 4 : 0;
+            const warnN = dev.voltage > this.thresholds.voltage_high || dev.internal_resistance > this.thresholds.ir_high ? 6 : 2;
+            const indices = [...Array(this.batteries.length).keys()].sort(() => Math.random() - 0.5);
+            const badIdx = indices.slice(0, badN);
+            const warnIdx = indices.slice(badN, badN + warnN);
+            for (let i = 0; i < this.batteries.length; i++) this.batteries[i].status = 'ok';
+            badIdx.forEach(i => this.batteries[i].status = 'bad');
+            warnIdx.forEach(i => this.batteries[i].status = 'warn');
+          },
+          openBattery(b) {
+            fetch(`/batteries/${b.id}/status`).then(r => r.json()).then(info => { this.detail.info = info; this.detail.show = true; });
+          }
+        }
+      }).mount('#app');
+    </script>
+  </body>
+  </html>
